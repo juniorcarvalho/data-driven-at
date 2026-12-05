@@ -1,27 +1,29 @@
 """Jogadores: lista, busca por nome, minutos, estatísticas, perfil, ranking e comparação (determinísticos)."""
+
 from __future__ import annotations
 
 import difflib
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass, fields
-from typing import Any, Iterable
+from typing import Any
 
 import pandas as pd
 
 from app.core import statsbomb_client as client
 from app.core.events import (
     ON_TARGET,
-    PERIOD_LABELS,
-    REGULAR_PERIODS,
+    card_mask,
     col,
+    contains,
     is_true,
     normalize,
+    opt_str,
+    regular_time,
+    scope_periods,
 )
 from app.core.exceptions import InvalidInputError, PlayerNotFoundError
 
 TACKLE_WON = {"Won", "Success In Play", "Success Out"}
-
-
-# --------------------------------------------------------------------------- lista e busca
 
 
 @dataclass(frozen=True)
@@ -40,17 +42,12 @@ class PlayerRef:
         return asdict(self) | {"display_name": self.display_name}
 
 
-def _opt_str(v: Any) -> str | None:
-    return v if isinstance(v, str) and v else None
-
-
 def _positions(row: Any) -> list[dict[str, Any]]:
     pos = row.get("positions") if hasattr(row, "get") else None
     return list(pos) if isinstance(pos, (list, tuple)) else []
 
 
 def list_players(df_events: pd.DataFrame, lineups: dict[str, pd.DataFrame]) -> list[PlayerRef]:
-    """Todos os relacionados da partida (das escalações). `played` = teve posição ou aparece nos eventos."""
     in_events = set(col(df_events, "player").dropna())
     out: list[PlayerRef] = []
     for team, df in lineups.items():
@@ -60,7 +57,7 @@ def list_players(df_events: pd.DataFrame, lineups: dict[str, pd.DataFrame]) -> l
             out.append(
                 PlayerRef(
                     name=name,
-                    nickname=_opt_str(row.get("player_nickname")),
+                    nickname=opt_str(row.get("player_nickname")),
                     team=team,
                     jersey_number=int(jersey) if pd.notna(jersey) else None,
                     played=bool(_positions(row)) or name in in_events,
@@ -70,8 +67,6 @@ def list_players(df_events: pd.DataFrame, lineups: dict[str, pd.DataFrame]) -> l
 
 
 def resolve_player(query: str, players: Iterable[PlayerRef]) -> PlayerRef:
-    """Acha um jogador por nome/apelido, sem acento e sem caixa: igualdade; senão um único match por
-    substring ou sobrenome. Nenhum ou vários → PlayerNotFoundError com até 5 sugestões."""
     players = list(players)
     q = normalize(query)
     if not q:
@@ -82,19 +77,16 @@ def resolve_player(query: str, players: Iterable[PlayerRef]) -> PlayerRef:
         return exact[0]
 
     candidates = exact or [
-        p for p in players
-        if q in normalize(p.name)
-        or q in normalize(p.nickname)
-        or q == normalize(p.name).split(" ")[-1]
+        p
+        for p in players
+        if q in normalize(p.name) or q in normalize(p.nickname) or q == normalize(p.name).split(" ")[-1]
     ]
     if len(candidates) == 1:
         return candidates[0]
 
     if candidates:
         names = [p.name for p in candidates][:5]
-        raise PlayerNotFoundError(
-            f"'{query}' é ambíguo: {len(candidates)} jogadores correspondem.", names
-        )
+        raise PlayerNotFoundError(f"'{query}' é ambíguo: {len(candidates)} jogadores correspondem.", names)
 
     by_norm: dict[str, str] = {}
     for p in players:
@@ -106,9 +98,6 @@ def resolve_player(query: str, players: Iterable[PlayerRef]) -> PlayerRef:
     raise PlayerNotFoundError(f"Jogador '{query}' não encontrado nesta partida.", suggestions)
 
 
-# --------------------------------------------------------------------------- minutos
-
-
 def _clock_to_seconds(clock: Any) -> int | None:
     if not isinstance(clock, str) or ":" not in clock:
         return None
@@ -117,16 +106,15 @@ def _clock_to_seconds(clock: Any) -> int | None:
 
 
 def match_end_seconds(df: pd.DataFrame) -> int:
-    """Fim da partida no relógio acumulado: maior `Half End` (períodos 1–4); sem ele, o último evento."""
-    ends = df[(col(df, "type") == "Half End") & (col(df, "period") <= REGULAR_PERIODS)]
-    base = ends if not ends.empty else df[col(df, "period") <= REGULAR_PERIODS]
+    regular = regular_time(df)
+    ends = regular[col(regular, "type") == "Half End"]
+    base = ends if not ends.empty else regular
     if base.empty:
         return 0
     return int((base["minute"] * 60 + base["second"]).max())
 
 
 def minutes_played(player_lineup_row: Any, match_end: int) -> int:
-    """Minutos em campo a partir de `positions` (do `from` da primeira ao `to` da última; `to=None` = apito final)."""
     positions = _positions(player_lineup_row)
     if not positions:
         return 0
@@ -137,15 +125,12 @@ def minutes_played(player_lineup_row: Any, match_end: int) -> int:
     return max(0, round((end - start) / 60))
 
 
-def _lineup_row(lineups: dict[str, pd.DataFrame], player: str) -> pd.Series | None:
+def _lineup_index(lineups: dict[str, pd.DataFrame]) -> dict[str, pd.Series]:
+    index: dict[str, pd.Series] = {}
     for df in lineups.values():
-        hit = df[df["player_name"] == player]
-        if not hit.empty:
-            return hit.iloc[0]
-    return None
-
-
-# --------------------------------------------------------------------------- estatísticas
+        for _, row in df.iterrows():
+            index.setdefault(row["player_name"], row)
+    return index
 
 
 @dataclass
@@ -174,24 +159,14 @@ class PlayerStats:
 METRICS = tuple(f.name for f in fields(PlayerStats) if f.name != "minutos_jogados")
 
 
-def _scope(df: pd.DataFrame, period: int | None) -> pd.DataFrame:
-    """Recorte por período. Sem período, considera 1–4 (a disputa de pênaltis não entra nas estatísticas)."""
-    if period is None:
-        return df[col(df, "period") <= REGULAR_PERIODS]
-    if int(period) not in PERIOD_LABELS:
-        raise InvalidInputError(f"Período inválido: {period!r}. Use 1 a 5.")
-    return df[col(df, "period") == int(period)]
-
-
 def _stats_from(ev: pd.DataFrame) -> PlayerStats:
-    """Estatísticas de um DataFrame já restrito aos eventos de um jogador."""
     t = col(ev, "type")
     passes = ev[t == "Pass"]
     shots = ev[t == "Shot"]
     tackles = ev[(t == "Duel") & (col(ev, "duel_type") == "Tackle")]
     n_pass = len(passes)
     n_complete = int(col(passes, "pass_outcome").isna().sum())
-    cards = int(col(ev, "foul_committed_card").notna().sum() + col(ev, "bad_behaviour_card").notna().sum())
+    cards = int(card_mask(ev).sum())
     xg = pd.to_numeric(col(shots, "shot_statsbomb_xg"), errors="coerce").sum()
     return PlayerStats(
         passes=n_pass,
@@ -218,15 +193,10 @@ def player_stats(
     period: int | None = None,
     lineups: dict[str, pd.DataFrame] | None = None,
 ) -> PlayerStats:
-    """Estatísticas de um jogador (nome completo, como em `events.player`). `period` recorta um tempo.
-
-    `minutos_jogados` só é preenchido com `lineups` e sem `period`.
-    """
-    scoped = _scope(df, period)
+    scoped = scope_periods(df, period)
     stats = _stats_from(scoped[col(scoped, "player") == player])
     if lineups is not None and period is None:
-        row = _lineup_row(lineups, player)
-        stats.minutos_jogados = minutes_played(row, match_end_seconds(df)) if row is not None else 0
+        stats.minutos_jogados = minutes_played(_lineup_index(lineups).get(player), match_end_seconds(df))
     return stats
 
 
@@ -236,19 +206,18 @@ def all_player_stats(
     team: str | None = None,
     lineups: dict[str, pd.DataFrame] | None = None,
 ) -> pd.DataFrame:
-    """Uma linha por jogador com eventos no recorte: `player`, `team` e todas as métricas."""
-    scoped = _scope(df, period)
+    scoped = scope_periods(df, period)
     scoped = scoped[col(scoped, "player").notna()]
     if team:
-        q = normalize(team)
-        scoped = scoped[col(scoped, "team").map(lambda v: q in normalize(v))]
-    end = match_end_seconds(df)
+        scoped = scoped[contains(col(scoped, "team"), team)]
+    with_minutes = lineups is not None and period is None
+    if with_minutes:
+        lineup_rows, end = _lineup_index(lineups), match_end_seconds(df)
     rows = []
     for (player, team_name), ev in scoped.groupby(["player", "team"], sort=False):
         stats = _stats_from(ev)
-        if lineups is not None and period is None:
-            row = _lineup_row(lineups, player)
-            stats.minutos_jogados = minutes_played(row, end) if row is not None else 0
+        if with_minutes:
+            stats.minutos_jogados = minutes_played(lineup_rows.get(player), end)
         rows.append({"player": player, "team": team_name, **stats.to_dict()})
     return pd.DataFrame(rows, columns=["player", "team", *(f.name for f in fields(PlayerStats))])
 
@@ -266,7 +235,6 @@ def rank_players(
     team: str | None = None,
     top_n: int = 5,
 ) -> list[dict[str, Any]]:
-    """Top N jogadores pela métrica (só valores > 0). Ex.: 'Quem deu mais passes na partida?'."""
     _check_metric(metric)
     if top_n < 1:
         raise InvalidInputError("top_n deve ser >= 1.")
@@ -279,7 +247,6 @@ def rank_players(
 
 
 def compare_players(df: pd.DataFrame, a: str, b: str, period: int | None = None) -> dict[str, Any]:
-    """Estatísticas lado a lado de dois jogadores e a diferença (a − b) por métrica."""
     sa = player_stats(df, a, period=period).to_dict()
     sb_ = player_stats(df, b, period=period).to_dict()
     metricas = {}
@@ -287,9 +254,6 @@ def compare_players(df: pd.DataFrame, a: str, b: str, period: int | None = None)
         diff = sa[m] - sb_[m]
         metricas[m] = {"a": sa[m], "b": sb_[m], "diferenca": round(diff, 3) if isinstance(diff, float) else diff}
     return {"jogador_a": a, "jogador_b": b, "periodo": period, "metricas": metricas}
-
-
-# --------------------------------------------------------------------------- perfil
 
 
 @dataclass
@@ -308,11 +272,10 @@ class PlayerProfile:
 
 
 def player_profile(match_id: int, player_query: str) -> PlayerProfile:
-    """Perfil do jogador na partida: identificação, posições, minutos e estatísticas."""
     df = client.load_events(match_id)
     lineups = client.load_lineups(match_id)
     ref = resolve_player(player_query, list_players(df, lineups))
-    row = _lineup_row(lineups, ref.name)
+    row = _lineup_index(lineups).get(ref.name)
     positions = list(dict.fromkeys(p.get("position") for p in _positions(row) if p.get("position")))
     stats = player_stats(df, ref.name, lineups=lineups)
     return PlayerProfile(

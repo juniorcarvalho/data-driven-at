@@ -1,7 +1,9 @@
 """Textos de prompt compartilhados pelas duas versões (FastAPI e Streamlit)."""
+
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Iterable, Literal
+from collections.abc import Iterable
+from typing import TYPE_CHECKING, Literal
 
 from app.core.exceptions import InvalidInputError
 
@@ -10,7 +12,6 @@ if TYPE_CHECKING:
     from app.core.statsbomb_client import MatchInfo
 
 NarrationStyleName = Literal["formal", "humoristico", "tecnico"]
-NARRATION_STYLES: tuple[str, ...] = ("formal", "humoristico", "tecnico")
 
 _FACT_RULES = (
     "Regras obrigatórias:\n"
@@ -27,8 +28,8 @@ SUMMARY_PROMPT = (
     "- Comece pelo placar final (quem venceu, ou se empatou, e por quanto).\n"
     "- Cite os gols (autor e minuto), as assistências e os cartões relevantes.\n"
     "- Um ou dois parágrafos, no máximo 120 palavras.\n\n"
-    "Exemplo de estilo: \"O time A venceu o time B por 3 a 1. Os destaques foram os gols de João e Lucas, "
-    "além de uma assistência de Ana.\""
+    'Exemplo de estilo: "O time A venceu o time B por 3 a 1. Os destaques foram os gols de João e Lucas, '
+    'além de uma assistência de Ana."'
 )
 
 NARRATION_PROMPTS: dict[str, str] = {
@@ -56,6 +57,8 @@ NARRATION_PROMPTS: dict[str, str] = {
     ),
 }
 
+NARRATION_STYLES: tuple[str, ...] = tuple(NARRATION_PROMPTS)
+
 # A narração técnica recebe a timeline completa; as demais, só os eventos principais.
 NARRATION_TIMELINE_DETAIL: dict[str, Literal["basic", "full"]] = {
     "formal": "basic",
@@ -72,12 +75,10 @@ def get_narration_prompt(style: str) -> str:
 
 
 def format_match_context(
-    info: "MatchInfo",
-    score: dict[str, int],
-    key_events: Iterable["KeyEvent"],
+    info: MatchInfo,
+    key_events: Iterable[KeyEvent],
     timeline: Iterable[str] | None = None,
 ) -> str:
-    """Transforma os dados da partida em texto para o prompt."""
     lines = [f"Partida {info.match_id}: {info.home_team} x {info.away_team}"]
     meta = [
         ("Competição", " ".join(x for x in (info.competition, info.season) if x)),
@@ -87,10 +88,7 @@ def format_match_context(
         ("Árbitro", info.referee),
     ]
     lines += [f"{label}: {value}" for label, value in meta if value]
-    lines.append(
-        f"Placar final: {info.home_team} {score.get(info.home_team, 0)} x "
-        f"{score.get(info.away_team, 0)} {info.away_team}"
-    )
+    lines.append(f"Placar final: {info.home_team} {info.home_score} x {info.away_score} {info.away_team}")
     if info.shootout:
         lines.append(
             f"Disputa de pênaltis: {info.home_team} {info.shootout.get(info.home_team, 0)} x "

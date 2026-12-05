@@ -1,4 +1,5 @@
 """Configurações carregadas do .env."""
+
 import os
 from dataclasses import dataclass, field
 
@@ -17,11 +18,8 @@ class Settings:
     temperature: float
 
     def require_api_key(self) -> str:
-        """Verificação preguiçosa: só ao construir o cliente do LLM."""
         if not self.groq_api_key:
-            raise ConfigError(
-                "GROQ_API_KEY não definida. Copie .env.example para .env e preencha a chave."
-            )
+            raise ConfigError("GROQ_API_KEY não definida. Copie .env.example para .env e preencha a chave.")
         return self.groq_api_key
 
 

@@ -1,9 +1,10 @@
 """Acesso aos dados abertos do StatsBomb (via statsbombpy), com cache em memória."""
+
 from __future__ import annotations
 
 import json
 import warnings
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from functools import lru_cache
 from typing import Any
 
@@ -30,11 +31,8 @@ def _validate_match_id(match_id: int) -> int:
 
 
 def _call(fn, *args, not_found: str, **kwargs):
-    """Chama o statsbombpy traduzindo erros de HTTP/rede para exceções de domínio."""
     try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", NoAuthWarning)
-            return fn(*args, **kwargs)
+        return fn(*args, **kwargs)
     except requests.HTTPError as e:
         raise MatchNotFoundError(not_found) from e
     except requests.RequestException as e:
@@ -42,24 +40,19 @@ def _call(fn, *args, not_found: str, **kwargs):
 
 
 def _records(df: pd.DataFrame) -> list[dict[str, Any]]:
-    """DataFrame → lista de dicts serializável em JSON (NaN → None, tipos numpy → nativos)."""
     return json.loads(df.to_json(orient="records", force_ascii=False))
 
 
-# --------------------------------------------------------------------------- eventos/lineups
-
-
-@lru_cache(maxsize=32)
+@lru_cache(maxsize=8)
 def _load_events_cached(match_id: int) -> pd.DataFrame:
     df = _call(sb.events, match_id=match_id, not_found=f"Partida {match_id} não encontrada no StatsBomb.")
     if df is None or df.empty:
         raise MatchNotFoundError(f"Partida {match_id} sem eventos no StatsBomb.")
-    # O statsbombpy agrupa por tipo; a ordem cronológica é a coluna `index`.
-    sort_cols = [c for c in ("index",) if c in df.columns] or ["period", "minute", "second"]
+    sort_cols = ["index"] if "index" in df.columns else ["period", "minute", "second"]
     return df.sort_values(sort_cols, kind="stable").reset_index(drop=True)
 
 
-@lru_cache(maxsize=32)
+@lru_cache(maxsize=8)
 def _load_lineups_cached(match_id: int) -> dict[str, pd.DataFrame]:
     lineups = _call(sb.lineups, match_id=match_id, not_found=f"Escalações da partida {match_id} não encontradas.")
     if not lineups:
@@ -68,26 +61,20 @@ def _load_lineups_cached(match_id: int) -> dict[str, pd.DataFrame]:
 
 
 def load_events(match_id: int) -> pd.DataFrame:
-    """Eventos da partida (uma linha por evento), em ordem cronológica. Devolve uma cópia do cache."""
-    return _load_events_cached(_validate_match_id(match_id)).copy()
+    return _load_events_cached(_validate_match_id(match_id)).copy(deep=False)
 
 
 def load_lineups(match_id: int) -> dict[str, pd.DataFrame]:
-    """Escalações `{time: DataFrame}` (player_name, player_nickname, jersey_number, cards, positions)."""
-    return {team: df.copy() for team, df in _load_lineups_cached(_validate_match_id(match_id)).items()}
+    return {team: df.copy(deep=False) for team, df in _load_lineups_cached(_validate_match_id(match_id)).items()}
 
 
 def get_match_raw(match_id: int) -> dict[str, Any]:
-    """Item 1 do AT: recebe o ID da partida e retorna os dados brutos (eventos e escalações) em JSON."""
     match_id = _validate_match_id(match_id)
     return {
         "match_id": match_id,
         "events": _records(load_events(match_id)),
         "lineups": {team: _records(df) for team, df in load_lineups(match_id).items()},
     }
-
-
-# --------------------------------------------------------------------------- competições/partidas
 
 
 @lru_cache(maxsize=1)
@@ -99,7 +86,6 @@ def _competitions_cached() -> tuple[dict[str, Any], ...]:
 
 
 def list_competitions() -> list[dict[str, Any]]:
-    """Competições/temporadas disponíveis nos dados abertos."""
     return [dict(r) for r in _competitions_cached()]
 
 
@@ -117,19 +103,22 @@ def _matches_cached(competition_id: int, season_id: int) -> pd.DataFrame:
 
 
 _MATCH_COLS = [
-    "match_id", "match_date", "home_team", "away_team", "home_score", "away_score",
-    "competition_stage", "stadium", "referee",
+    "match_id",
+    "match_date",
+    "home_team",
+    "away_team",
+    "home_score",
+    "away_score",
+    "competition_stage",
+    "stadium",
+    "referee",
 ]
 
 
 def list_matches(competition_id: int, season_id: int) -> list[dict[str, Any]]:
-    """Partidas de uma competição/temporada, por data."""
     df = _matches_cached(int(competition_id), int(season_id))
     df = df[[c for c in _MATCH_COLS if c in df.columns]].sort_values(["match_date", "match_id"])
     return _records(df)
-
-
-# --------------------------------------------------------------------------- metadados
 
 
 @dataclass
@@ -146,16 +135,12 @@ class MatchInfo:
     competition_stage: str | None = None
     stadium: str | None = None
     referee: str | None = None
-    score: dict[str, int] = field(default_factory=dict)
 
     @property
     def scoreline(self) -> str:
         text = f"{self.home_team} {self.home_score} x {self.away_score} {self.away_team}"
         if self.shootout:
-            text += (
-                f" (pênaltis: {self.shootout.get(self.home_team, 0)} x "
-                f"{self.shootout.get(self.away_team, 0)})"
-            )
+            text += f" (pênaltis: {self.shootout.get(self.home_team, 0)} x {self.shootout.get(self.away_team, 0)})"
         return text
 
     def to_dict(self) -> dict[str, Any]:
@@ -163,8 +148,6 @@ class MatchInfo:
 
 
 def _clean(value: Any) -> Any:
-    if value is None:
-        return None
     try:
         if pd.isna(value):
             return None
@@ -173,13 +156,7 @@ def _clean(value: Any) -> Any:
     return str(value)
 
 
-def get_match_info(
-    match_id: int, competition_id: int | None = None, season_id: int | None = None
-) -> MatchInfo:
-    """Metadados da partida. Com competição/temporada, usa `sb.matches`; senão, deriva dos eventos.
-
-    O placar sempre vem de `events.compute_score` (consistente com os eventos analisados).
-    """
+def get_match_info(match_id: int, competition_id: int | None = None, season_id: int | None = None) -> MatchInfo:
     match_id = _validate_match_id(match_id)
     df = load_events(match_id)
     score = ev.compute_score(df)
@@ -209,6 +186,5 @@ def get_match_info(
         home_score=score.get(home, 0),
         away_score=score.get(away, 0),
         shootout=shootout,
-        score=score,
         **meta,
     )

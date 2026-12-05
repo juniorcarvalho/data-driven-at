@@ -1,9 +1,11 @@
 """Funções puras sobre o DataFrame de eventos do StatsBomb: placar, eventos principais, timeline e filtros."""
+
 from __future__ import annotations
 
 import unicodedata
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass
-from typing import Any, Iterable, Literal
+from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
@@ -34,11 +36,7 @@ _CARD_KINDS = {"Yellow Card": "yellow_card", "Second Yellow": "second_yellow", "
 EVENT_CATEGORIES = ("gols", "cartões", "finalizações", "passes", "faltas", "substituições", "todos")
 
 
-# --------------------------------------------------------------------------- helpers
-
-
 def normalize(text: Any) -> str:
-    """Remove acentos, caixa baixa e espaços extras (para comparar nomes)."""
     if text is None or (isinstance(text, float) and np.isnan(text)):
         return ""
     nfkd = unicodedata.normalize("NFKD", str(text))
@@ -46,15 +44,36 @@ def normalize(text: Any) -> str:
 
 
 def col(df: pd.DataFrame, name: str) -> pd.Series:
-    """Coluna opcional: se não existir na partida, devolve uma série de NaN com o mesmo índice."""
     if name in df.columns:
         return df[name]
     return pd.Series(np.nan, index=df.index, dtype=object)
 
 
 def is_true(series: pd.Series) -> pd.Series:
-    """Booleanos do StatsBomb vêm como True/NaN."""
-    return series.map(lambda v: v is True or v == True)  # noqa: E712 (aceita np.bool_)
+    return series.eq(True)
+
+
+def contains(series: pd.Series, query: str) -> pd.Series:
+    q = normalize(query)
+    hits = [v for v in series.dropna().unique() if q in normalize(v)]
+    return series.isin(hits)
+
+
+def regular_time(df: pd.DataFrame) -> pd.DataFrame:
+    return df[col(df, "period") <= REGULAR_PERIODS]
+
+
+def scope_periods(df: pd.DataFrame, period: int | None = None) -> pd.DataFrame:
+    if period is None:
+        return regular_time(df)
+    p = _int(period, -1)
+    if p not in PERIOD_LABELS:
+        raise InvalidInputError(f"Período inválido: {period!r}. Use 1 a 5.")
+    return df[col(df, "period") == p]
+
+
+def card_mask(df: pd.DataFrame) -> pd.Series:
+    return col(df, "foul_committed_card").notna() | col(df, "bad_behaviour_card").notna()
 
 
 def _is_type(df: pd.DataFrame, type_name: str) -> pd.Series:
@@ -65,16 +84,15 @@ def _goal_shots(df: pd.DataFrame) -> pd.Series:
     return _is_type(df, "Shot") & (col(df, "shot_outcome") == "Goal")
 
 
-def _card_value(row: pd.Series) -> str | None:
-    for name in ("foul_committed_card", "bad_behaviour_card"):
-        v = row.get(name)
-        if isinstance(v, str) and v:
-            return v
-    return None
+def _card_value(row: pd.Series) -> tuple[str | None, str]:
+    for name, origin in (("foul_committed_card", "falta"), ("bad_behaviour_card", "comportamento")):
+        v = opt_str(row.get(name))
+        if v:
+            return v, origin
+    return None, ""
 
 
 def teams(df: pd.DataFrame) -> tuple[str, str]:
-    """(mandante, visitante): pelos dois `Starting XI` (o primeiro é o mandante); senão, pela ordem dos eventos."""
     xi = df[_is_type(df, "Starting XI")]
     names = list(dict.fromkeys(xi["team"].dropna().astype(str))) if not xi.empty else []
     if len(names) < 2:
@@ -96,38 +114,26 @@ def _int(v: Any, default: int = 0) -> int:
         return default
 
 
-def _str(v: Any) -> str | None:
+def opt_str(v: Any) -> str | None:
     return v if isinstance(v, str) and v else None
 
 
-# --------------------------------------------------------------------------- placar
+def _tally(df: pd.DataFrame, mask: pd.Series) -> dict[str, int]:
+    home, away = teams(df)
+    counts = df.loc[mask, "team"].value_counts()
+    return {home: 0, away: 0} | {str(t): int(n) for t, n in counts.items()}
 
 
 def compute_score(df: pd.DataFrame) -> dict[str, int]:
-    """Gols por time (períodos 1–4): chutes convertidos + `Own Goal For`. Não inclui a disputa de pênaltis."""
-    home, away = teams(df)
-    score = {home: 0, away: 0}
     regular = col(df, "period") <= REGULAR_PERIODS
-    for team in df.loc[_goal_shots(df) & regular, "team"]:
-        score[team] = score.get(team, 0) + 1
-    for team in df.loc[_is_type(df, "Own Goal For") & regular, "team"]:
-        score[team] = score.get(team, 0) + 1
-    return score
+    return _tally(df, (_goal_shots(df) | _is_type(df, "Own Goal For")) & regular)
 
 
 def compute_shootout(df: pd.DataFrame) -> dict[str, int] | None:
-    """Placar da disputa de pênaltis (período 5), ou None se não houve."""
-    shootout = df[col(df, "period") == SHOOTOUT_PERIOD]
-    if shootout.empty:
+    in_shootout = col(df, "period") == SHOOTOUT_PERIOD
+    if not in_shootout.any():
         return None
-    home, away = teams(df)
-    result = {home: 0, away: 0}
-    for team in shootout.loc[_goal_shots(shootout), "team"]:
-        result[team] = result.get(team, 0) + 1
-    return result
-
-
-# --------------------------------------------------------------------------- eventos principais
+    return _tally(df, _goal_shots(df) & in_shootout)
 
 
 @dataclass
@@ -160,7 +166,7 @@ def _event(row: pd.Series, kind: str, detail: str = "", team: str | None = None)
         second=_int(row.get("second")),
         period=_int(row.get("period")),
         team=team or str(row.get("team")),
-        player=_str(row.get("player")),
+        player=opt_str(row.get("player")),
         kind=kind,
         detail=detail,
     )
@@ -171,51 +177,46 @@ def _sort_key(e: KeyEvent) -> tuple[int, int, int]:
 
 
 def extract_key_events(df: pd.DataFrame) -> list[KeyEvent]:
-    """Gols, gols contra, assistências, cartões e substituições, em ordem cronológica (sem a disputa de pênaltis)."""
-    df = df[col(df, "period") <= REGULAR_PERIODS]
+    df = regular_time(df)
     out: list[KeyEvent] = []
 
     shots = df[_goal_shots(df)]
     scorer_by_key_pass = {
-        kp: scorer for kp, scorer in zip(col(shots, "shot_key_pass_id"), col(shots, "player"))
-        if isinstance(kp, str)
+        kp: scorer for kp, scorer in zip(col(shots, "shot_key_pass_id"), col(shots, "player")) if isinstance(kp, str)
     }
     for _, row in shots.iterrows():
         out.append(_event(row, "goal", "pênalti" if row.get("shot_type") == "Penalty" else ""))
 
-    for _, row in df[_is_type(df, "Own Goal Against")].iterrows():
-        out.append(_event(row, "own_goal", f"jogador do {row.get('team')}", team=opponent(df, str(row.get("team")))))
+    own_goals = df[_is_type(df, "Own Goal Against")]
+    if not own_goals.empty:
+        home, away = teams(df)
+        for _, row in own_goals.iterrows():
+            team = str(row.get("team"))
+            out.append(_event(row, "own_goal", f"jogador do {team}", team=away if team == home else home))
 
     assists = df[_is_type(df, "Pass") & is_true(col(df, "pass_goal_assist"))]
     for _, row in assists.iterrows():
-        scorer = scorer_by_key_pass.get(row.get("id")) or _str(row.get("pass_recipient"))
+        scorer = scorer_by_key_pass.get(row.get("id")) or opt_str(row.get("pass_recipient"))
         out.append(_event(row, "assist", f"para o gol de {scorer}" if scorer else ""))
 
-    card_rows = df[col(df, "foul_committed_card").notna() | col(df, "bad_behaviour_card").notna()]
-    for _, row in card_rows.iterrows():
-        card = _card_value(row)
+    for _, row in df[card_mask(df)].iterrows():
+        card, origin = _card_value(row)
         if card in _CARD_KINDS:
-            origin = "falta" if _str(row.get("foul_committed_card")) else "comportamento"
             out.append(_event(row, _CARD_KINDS[card], origin))
 
     for _, row in df[_is_type(df, "Substitution")].iterrows():
-        replacement = _str(row.get("substitution_replacement"))
+        replacement = opt_str(row.get("substitution_replacement"))
         out.append(_event(row, "substitution", f"entra {replacement}"))
 
     return sorted(out, key=_sort_key)
 
 
-# --------------------------------------------------------------------------- timeline para o prompt
-
-
 def build_timeline(df: pd.DataFrame, detail: Literal["basic", "full"] = "basic") -> list[str]:
-    """Linhas compactas para o prompt. `basic` = eventos principais; `full` acrescenta finalizações (resultado
-    e xG), passes para finalização e faltas (usada na narração técnica)."""
     if detail not in ("basic", "full"):
         raise InvalidInputError(f"detail deve ser 'basic' ou 'full', não {detail!r}")
     items = extract_key_events(df)
     if detail == "full":
-        regular = df[col(df, "period") <= REGULAR_PERIODS]
+        regular = regular_time(df)
         for _, row in regular[_is_type(regular, "Shot")].iterrows():
             xg = row.get("shot_statsbomb_xg")
             parts = [str(row.get("shot_outcome"))]
@@ -225,7 +226,7 @@ def build_timeline(df: pd.DataFrame, detail: Literal["basic", "full"] = "basic")
                 parts.append(f"xG {xg:.2f}")
             items.append(_event(row, "shot", ", ".join(parts)))
         for _, row in regular[_is_type(regular, "Pass") & is_true(col(regular, "pass_shot_assist"))].iterrows():
-            recipient = _str(row.get("pass_recipient"))
+            recipient = opt_str(row.get("pass_recipient"))
             items.append(_event(row, "shot_assist", f"para {recipient}" if recipient else ""))
         for _, row in regular[_is_type(regular, "Foul Committed")].iterrows():
             items.append(_event(row, "foul", "cometida"))
@@ -233,15 +234,12 @@ def build_timeline(df: pd.DataFrame, detail: Literal["basic", "full"] = "basic")
     return [e.to_line() for e in items]
 
 
-# --------------------------------------------------------------------------- filtros
-
-
 def _category_mask(df: pd.DataFrame, category: str) -> pd.Series:
     cat = normalize(category)
     if cat == "gols":
         return (_goal_shots(df) & (col(df, "period") <= REGULAR_PERIODS)) | _is_type(df, "Own Goal Against")
     if cat == "cartoes":
-        return col(df, "foul_committed_card").notna() | col(df, "bad_behaviour_card").notna()
+        return card_mask(df)
     if cat == "finalizacoes":
         return _is_type(df, "Shot")
     if cat == "passes":
@@ -264,8 +262,6 @@ def filter_events(
     player: str | None = None,
     period: int | None = None,
 ) -> pd.DataFrame:
-    """Filtra eventos por categorias amigáveis (gols, cartões, finalizações, passes, faltas, substituições),
-    time (substring sem acento), jogador (substring sem acento) e período."""
     mask = pd.Series(True, index=df.index)
     if types:
         if isinstance(types, str):
@@ -275,13 +271,8 @@ def filter_events(
             type_mask |= _category_mask(df, t)
         mask &= type_mask
     if team:
-        q = normalize(team)
-        mask &= col(df, "team").map(lambda v: q in normalize(v))
+        mask &= contains(col(df, "team"), team)
     if player:
-        q = normalize(player)
-        mask &= col(df, "player").map(lambda v: q in normalize(v))
-    if period is not None:
-        if _int(period, -1) not in PERIOD_LABELS:
-            raise InvalidInputError(f"Período inválido: {period!r}. Use 1 a 5.")
-        mask &= col(df, "period") == int(period)
-    return df[mask.astype(bool)]
+        mask &= contains(col(df, "player"), player)
+    df = df[mask.astype(bool)]
+    return df if period is None else scope_periods(df, period)
