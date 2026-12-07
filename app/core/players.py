@@ -66,6 +66,10 @@ def list_players(df_events: pd.DataFrame, lineups: dict[str, pd.DataFrame]) -> l
     return out
 
 
+def match_players(match_id: int) -> list[PlayerRef]:
+    return list_players(client.load_events(match_id), client.load_lineups(match_id))
+
+
 def resolve_player(query: str, players: Iterable[PlayerRef]) -> PlayerRef:
     players = list(players)
     q = normalize(query)
@@ -228,6 +232,11 @@ def _check_metric(metric: str) -> str:
     return metric
 
 
+def top_rows(table: pd.DataFrame, metric: str, top_n: int) -> pd.DataFrame:
+    """Linhas com valor > 0 na métrica, da maior para a menor (empate: ordem alfabética)."""
+    return table[table[metric] > 0].sort_values([metric, "player"], ascending=[False, True]).head(top_n)
+
+
 def rank_players(
     df: pd.DataFrame,
     metric: str,
@@ -238,8 +247,7 @@ def rank_players(
     _check_metric(metric)
     if top_n < 1:
         raise InvalidInputError("top_n deve ser >= 1.")
-    table = all_player_stats(df, period=period, team=team)
-    table = table[table[metric] > 0].sort_values([metric, "player"], ascending=[False, True]).head(top_n)
+    table = top_rows(all_player_stats(df, period=period, team=team), metric, top_n)
     return [
         {"posicao": i, "jogador": r["player"], "time": r["team"], metric: r[metric]}
         for i, (_, r) in enumerate(table.iterrows(), start=1)
@@ -274,7 +282,7 @@ class PlayerProfile:
 def player_profile(match_id: int, player_query: str) -> PlayerProfile:
     df = client.load_events(match_id)
     lineups = client.load_lineups(match_id)
-    ref = resolve_player(player_query, list_players(df, lineups))
+    ref = resolve_player(player_query, match_players(match_id))
     row = _lineup_index(lineups).get(ref.name)
     positions = list(dict.fromkeys(p.get("position") for p in _positions(row) if p.get("position")))
     stats = player_stats(df, ref.name, lineups=lineups)

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import warnings
 from dataclasses import asdict, dataclass
 from functools import lru_cache
 from typing import Any
@@ -11,13 +10,9 @@ from typing import Any
 import pandas as pd
 import requests
 from statsbombpy import sb
-from statsbombpy.api_client import NoAuthWarning
 
 from app.core import events as ev
 from app.core.exceptions import ExternalServiceError, InvalidInputError, MatchNotFoundError
-
-# Sem credenciais o statsbombpy usa os dados abertos e avisa a cada chamada.
-warnings.filterwarnings("ignore", category=NoAuthWarning)
 
 
 def _validate_match_id(match_id: int) -> int:
@@ -68,11 +63,14 @@ def load_lineups(match_id: int) -> dict[str, pd.DataFrame]:
     return {team: df.copy(deep=False) for team, df in _load_lineups_cached(_validate_match_id(match_id)).items()}
 
 
-def get_match_raw(match_id: int) -> dict[str, Any]:
+def get_match_raw(match_id: int, limit: int | None = None) -> dict[str, Any]:
+    """Item 1: dados brutos da partida. `limit` corta os eventos antes da serialização."""
     match_id = _validate_match_id(match_id)
+    events = load_events(match_id)
     return {
         "match_id": match_id,
-        "events": _records(load_events(match_id)),
+        "total_events": len(events),
+        "events": _records(events if limit is None else events.head(limit)),
         "lineups": {team: _records(df) for team, df in load_lineups(match_id).items()},
     }
 

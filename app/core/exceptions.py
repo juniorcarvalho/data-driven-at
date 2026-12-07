@@ -1,23 +1,27 @@
-"""Exceções de domínio do AT."""
+"""Exceções de domínio do AT. Todas herdam de ATError, para quem consome capturar um único tipo."""
 
 
-class ConfigError(Exception):
+class ATError(Exception):
     pass
 
 
-class MatchNotFoundError(Exception):
+class ConfigError(ATError):
     pass
 
 
-class PlayerNotFoundError(Exception):
+class MatchNotFoundError(ATError):
+    pass
+
+
+class PlayerNotFoundError(ATError):
     def __init__(self, message: str, suggestions: list[str] | None = None):
         super().__init__(message)
         self.suggestions: list[str] = list(suggestions or [])
 
 
-class ExternalServiceError(Exception):
+class ExternalServiceError(ATError):
     pass
 
 
-class InvalidInputError(Exception):
+class InvalidInputError(ATError):
     pass

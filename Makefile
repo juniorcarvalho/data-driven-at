@@ -4,7 +4,7 @@ SHELL := /bin/bash
 VENV := .venv
 PYTHON ?= $(if $(wildcard $(VENV)/bin/python),$(abspath $(VENV)/bin/python),python3)
 
-.PHONY: help venv install env api ui lint format
+.PHONY: help venv install env api ui dev lint format
 
 help: ## mostra a ajuda
 	@grep -E '^[a-z]+:.*##' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
@@ -25,6 +25,9 @@ api: ## sobe a versão FastAPI + LLM
 
 ui: ## sobe a versão Streamlit + LangChain
 	$(PYTHON) -m streamlit run app/ui/streamlit_app.py
+
+dev: ## sobe a API e a interface em paralelo
+	$(MAKE) --jobs=2 api ui
 
 # ---- lint
 lint: ## verifica o código com ruff

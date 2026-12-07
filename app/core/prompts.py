@@ -68,10 +68,14 @@ NARRATION_TIMELINE_DETAIL: dict[str, Literal["basic", "full"]] = {
 
 
 def get_narration_prompt(style: str) -> str:
-    key = getattr(style, "value", style)
-    if key not in NARRATION_PROMPTS:
+    return narration_spec(style)[0]
+
+
+def narration_spec(style: str) -> tuple[str, Literal["basic", "full"]]:
+    """(prompt de sistema, detalhe da timeline) do estilo; lança InvalidInputError se o estilo não existir."""
+    if style not in NARRATION_PROMPTS:
         raise InvalidInputError(f"Estilo de narração desconhecido: {style!r}. Use: {', '.join(NARRATION_STYLES)}.")
-    return NARRATION_PROMPTS[key]
+    return NARRATION_PROMPTS[style], NARRATION_TIMELINE_DETAIL[style]
 
 
 def format_match_context(
