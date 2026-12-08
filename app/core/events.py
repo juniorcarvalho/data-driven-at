@@ -192,7 +192,9 @@ def extract_key_events(df: pd.DataFrame) -> list[KeyEvent]:
         home, away = teams(df)
         for _, row in own_goals.iterrows():
             team = str(row.get("team"))
-            out.append(_event(row, "own_goal", f"jogador do {team}", team=away if team == home else home))
+            beneficiary = away if team == home else home
+            detail = f"jogador do {team} marcou contra; o gol conta para o {beneficiary}"
+            out.append(_event(row, "own_goal", detail, team=beneficiary))
 
     assists = df[_is_type(df, "Pass") & is_true(col(df, "pass_goal_assist"))]
     for _, row in assists.iterrows():

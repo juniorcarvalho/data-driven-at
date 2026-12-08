@@ -9,7 +9,7 @@ from typing import Any
 
 import pandas as pd
 
-from app.core import statsbomb_client as client
+from app.core import data
 from app.core.events import (
     ON_TARGET,
     card_mask,
@@ -67,7 +67,7 @@ def list_players(df_events: pd.DataFrame, lineups: dict[str, pd.DataFrame]) -> l
 
 
 def match_players(match_id: int) -> list[PlayerRef]:
-    return list_players(client.load_events(match_id), client.load_lineups(match_id))
+    return list_players(data.load_events(match_id), data.load_lineups(match_id))
 
 
 def resolve_player(query: str, players: Iterable[PlayerRef]) -> PlayerRef:
@@ -233,8 +233,9 @@ def _check_metric(metric: str) -> str:
 
 
 def top_rows(table: pd.DataFrame, metric: str, top_n: int) -> pd.DataFrame:
-    """Linhas com valor > 0 na métrica, da maior para a menor (empate: ordem alfabética)."""
-    return table[table[metric] > 0].sort_values([metric, "player"], ascending=[False, True]).head(top_n)
+    """Top N com valor > 0 na métrica, mais quem empata com o último colocado (empate: ordem alfabética)."""
+    top = table[table[metric] > 0].nlargest(top_n, metric, keep="all")
+    return top.sort_values([metric, "player"], ascending=[False, True])
 
 
 def rank_players(
@@ -248,9 +249,11 @@ def rank_players(
     if top_n < 1:
         raise InvalidInputError("top_n deve ser >= 1.")
     table = top_rows(all_player_stats(df, period=period, team=team), metric, top_n)
+    positions = table[metric].rank(method="min", ascending=False).astype(int)  # empatados: 1, 1, 3...
+    tied = table[metric].duplicated(keep=False)
     return [
-        {"posicao": i, "jogador": r["player"], "time": r["team"], metric: r[metric]}
-        for i, (_, r) in enumerate(table.iterrows(), start=1)
+        {"posicao": int(pos), "jogador": r["player"], "time": r["team"], metric: r[metric], "empatado": bool(tie)}
+        for pos, tie, (_, r) in zip(positions, tied, table.iterrows(), strict=True)
     ]
 
 
@@ -280,8 +283,8 @@ class PlayerProfile:
 
 
 def player_profile(match_id: int, player_query: str) -> PlayerProfile:
-    df = client.load_events(match_id)
-    lineups = client.load_lineups(match_id)
+    df = data.load_events(match_id)
+    lineups = data.load_lineups(match_id)
     ref = resolve_player(player_query, match_players(match_id))
     row = _lineup_index(lineups).get(ref.name)
     positions = list(dict.fromkeys(p.get("position") for p in _positions(row) if p.get("position")))

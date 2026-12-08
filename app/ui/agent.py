@@ -12,6 +12,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from app.core import statsbomb_client as client
 from app.core.config import get_settings
 from app.core.llm_errors import llm_errors
+from app.core.prompts import TEAM_NAMES_RULE
 from app.ui.chains import build_llm
 from app.ui.tools import get_tools
 
@@ -22,11 +23,12 @@ Regras:
 - Nunca invente números, nomes, minutos ou eventos: consulte sempre as ferramentas.
 - "Primeiro tempo" = periodo=1; "segundo tempo" = periodo=2; sem menção de tempo, omita o período.
 - Para "quem fez mais X", use ranking_jogadores com a métrica correspondente.
-- Os nomes de times e jogadores estão como no StatsBomb (times em inglês, ex.: France, Croatia).
+- Se o ranking marcar "empatado": true na primeira posição, cite todos os empatados, nunca só um deles.
+- Nas ferramentas, use os nomes como no StatsBomb (times em inglês). {regra_times}
 - Se o nome de um jogador for ambíguo ou não encontrado, use listar_jogadores e tente de novo com o nome completo.
 - Se uma ferramenta devolver "ERRO:", explique o problema ao usuário sem inventar valores.
 - Em perguntas de acompanhamento, use o histórico da conversa (ex.: "e ele?" se refere ao último jogador citado).
-- Responda de forma direta e curta, em texto simples."""
+- Responda de forma direta e curta, em texto simples, sempre com os números que sustentam a resposta (ex.: 99 passes)."""
 
 
 @dataclass
@@ -45,7 +47,10 @@ class RespostaAgente:
 def build_system_prompt(match_id: int) -> str:
     info = client.get_match_info(match_id)
     return SYSTEM_PROMPT.format(
-        partida=f"{info.home_team} x {info.away_team}", match_id=info.match_id, placar=info.scoreline
+        partida=f"{info.home_team} x {info.away_team}",
+        match_id=info.match_id,
+        placar=info.scoreline,
+        regra_times=TEAM_NAMES_RULE,
     )
 
 

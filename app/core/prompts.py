@@ -13,12 +13,18 @@ if TYPE_CHECKING:
 
 NarrationStyleName = Literal["formal", "humoristico", "tecnico"]
 
+TEAM_NAMES_RULE = (
+    "Os times vêm em inglês nos dados (ex.: France, Croatia): no texto, escreva o nome em português "
+    "(França, Croácia), com o artigo correto (a França, a Croácia)."
+)
+
 _FACT_RULES = (
     "Regras obrigatórias:\n"
     "- Escreva em português do Brasil.\n"
     "- Use SOMENTE os fatos fornecidos no contexto. Nunca invente jogadores, minutos, gols, cartões ou números.\n"
     "- Se uma informação não estiver no contexto, não a mencione.\n"
-    "- Cite os jogadores pelos nomes como aparecem no contexto."
+    "- Cite os jogadores pelos nomes como aparecem no contexto.\n"
+    f"- {TEAM_NAMES_RULE}"
 )
 
 SUMMARY_PROMPT = (
@@ -26,9 +32,11 @@ SUMMARY_PROMPT = (
     f"{_FACT_RULES}\n\n"
     "Formato:\n"
     "- Comece pelo placar final (quem venceu, ou se empatou, e por quanto).\n"
-    "- Cite os gols (autor e minuto), as assistências e os cartões relevantes.\n"
-    "- Um ou dois parágrafos, no máximo 120 palavras.\n\n"
-    'Exemplo de estilo: "O time A venceu o time B por 3 a 1. Os destaques foram os gols de João e Lucas, '
+    "- Cite TODOS os gols dos eventos principais (autor e minuto), inclusive gols contra, sem omitir nenhum: "
+    "o número de gols citados deve ser igual ao total de gols informado no contexto.\n"
+    "- Cite também as assistências e os cartões.\n"
+    "- Um ou dois parágrafos, no máximo 150 palavras.\n\n"
+    'Exemplo de estilo: "O Brasil venceu a Argentina por 3 a 1. Os destaques foram os gols de João e Lucas, '
     'além de uma assistência de Ana."'
 )
 
@@ -37,7 +45,7 @@ NARRATION_PROMPTS: dict[str, str] = {
         "Você é um narrador esportivo em estilo FORMAL: técnico e objetivo.\n\n"
         f"{_FACT_RULES}\n\n"
         "Narre a partida em ordem cronológica, com linguagem sóbria e precisa, sem gírias nem exageros. "
-        "Destaque placar, gols, assistências, cartões e substituições. Até 4 parágrafos."
+        "Destaque placar, todos os gols, assistências, cartões e substituições. Até 4 parágrafos."
     ),
     "humoristico": (
         "Você é um narrador esportivo em estilo HUMORÍSTICO: descontraído e criativo.\n\n"
@@ -93,6 +101,7 @@ def format_match_context(
     ]
     lines += [f"{label}: {value}" for label, value in meta if value]
     lines.append(f"Placar final: {info.home_team} {info.home_score} x {info.away_score} {info.away_team}")
+    lines.append(f"Total de gols (sem a disputa de pênaltis): {info.home_score + info.away_score}")
     if info.shootout:
         lines.append(
             f"Disputa de pênaltis: {info.home_team} {info.shootout.get(info.home_team, 0)} x "

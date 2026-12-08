@@ -90,11 +90,11 @@ curl -X POST http://127.0.0.1:8000/match_summary \
   "shootout": null,
   "key_events": [
     {"minute": 17, "second": 56, "period": 1, "team": "France", "player": "Mario Mandžukić",
-     "kind": "own_goal", "label": "Gol contra", "detail": "jogador do Croatia"},
+     "kind": "own_goal", "label": "Gol contra", "detail": "jogador do Croatia marcou contra; o gol conta para o France"},
     {"minute": 27, "second": 53, "period": 1, "team": "Croatia", "player": "Ivan Perišić",
      "kind": "goal", "label": "Gol", "detail": ""}
   ],
-  "summary": "France venceu Croácia por 4 a 2. Os gols foram: 17’ próprio gol de Mario Mandžukić, 37’ Antoine Griezmann (pênalti), 58’ Paul Pogba e 64’ Kylian Mbappé Lottin (assistência de Lucas Hernández Pi). Os gols croatas foram 27’ Ivan Perišić (assistência de Domagoj Vida) e 68’ Mario Mandžukić. Cartões amarelos: 26’ N''Golo Kanté e 91’ Šime Vrsaljko."
+  "summary": "A França venceu a Croácia por 4 a 2. Na primeira metade, a França abriu com um gol contra de Mario Mandžukić aos 17 minutos, seguido de um cartão amarelo a N'Golo Kanté aos 26. [...] No segundo tempo, Paul Pogba marcou aos 58, enquanto Kylian Mbappé Lottin completou a vitória aos 64, com assistência de Lucas Hernández Pi. A Croácia reduziu a diferença com o gol de Mario Mandžukić aos 68, mas não conseguiu mais marcar. [...]"
 }
 ```
 
@@ -155,7 +155,7 @@ curl -X POST http://127.0.0.1:8000/match_narrative \
 Trecho com `"style": "humoristico"`:
 
 > A virada da partida veio aos 37', quando Antoine Griezmann, com a precisão de um dentista, converteu um pênalti que
-> selou a vantagem francesa. [...] aos 54', N''Golo Kanté saiu e Steven N''Kemboanza Mike Christopher Nzonzi entrou,
+> selou a vantagem francesa. [...] aos 54', N'Golo Kanté saiu e Steven N'Kemboanza Mike Christopher Nzonzi entrou,
 > trazendo um nome que, de longe, parece um título de novela.
 
 ### Interface Streamlit e agente ReAct

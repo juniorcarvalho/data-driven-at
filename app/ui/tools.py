@@ -9,8 +9,8 @@ import pandas as pd
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel, Field
 
+from app.core import data
 from app.core import events as ev
-from app.core import statsbomb_client as client
 from app.core.context import build_match_context
 from app.core.exceptions import ATError, PlayerNotFoundError
 from app.core.players import METRICS, compare_players, match_players, player_profile, rank_players, resolve_player
@@ -96,7 +96,7 @@ class ConsultarEventosTool(_MatchTool):
     args_schema: type[BaseModel] = ConsultarEventosInput
 
     def _consultar(self, tipo: str, jogador: str | None = None, time: str | None = None, periodo: int | None = None):
-        df = client.load_events(self.match_id)
+        df = data.load_events(self.match_id)
         found = ev.filter_events(df, types=tipo, team=time, player=jogador, period=periodo)
         return _json(
             {"total": len(found), "mostrando": min(len(found), MAX_ROWS), "eventos": event_rows(found, MAX_ROWS)}
@@ -114,12 +114,12 @@ class RankingJogadoresTool(_MatchTool):
     name: str = "ranking_jogadores"
     description: str = (
         "Ranking dos jogadores da partida por uma métrica (ex.: quem deu mais passes, quem mais finalizou), "
-        "opcionalmente só em um período ou de um time."
+        "opcionalmente só em um período ou de um time. Empatados dividem a posição e vêm com empatado=true."
     )
     args_schema: type[BaseModel] = RankingInput
 
     def _consultar(self, metrica: str, periodo: int | None = None, time: str | None = None, top_n: int = 5) -> str:
-        ranking = rank_players(client.load_events(self.match_id), metrica, period=periodo, team=time, top_n=top_n)
+        ranking = rank_players(data.load_events(self.match_id), metrica, period=periodo, team=time, top_n=top_n)
         return _json({"metrica": metrica, "periodo": periodo, "ranking": ranking})
 
 
@@ -136,7 +136,7 @@ class CompararJogadoresTool(_MatchTool):
 
     def _consultar(self, jogador_a: str, jogador_b: str, periodo: int | None = None) -> str:
         a, b = self._resolve(jogador_a), self._resolve(jogador_b)
-        return _json(compare_players(client.load_events(self.match_id), a, b, period=periodo))
+        return _json(compare_players(data.load_events(self.match_id), a, b, period=periodo))
 
 
 class PerfilInput(BaseModel):
