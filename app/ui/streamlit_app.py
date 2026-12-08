@@ -13,7 +13,6 @@ if str(ROOT) not in sys.path:  # permite `streamlit run` de qualquer diretório
 import pandas as pd
 import streamlit as st
 
-from app.core import data
 from app.core import events as ev
 from app.core import players as pl
 from app.core import statsbomb_client as client
@@ -50,13 +49,13 @@ def match_info(match_id: int, competition_id: int | None, season_id: int | None)
 
 @st.cache_data(show_spinner=False)
 def key_events(match_id: int) -> pd.DataFrame:
-    return pd.DataFrame([e.to_dict() for e in ev.extract_key_events(data.load_events(match_id))])
+    return pd.DataFrame([e.to_dict() for e in ev.extract_key_events(client.load_events(match_id))])
 
 
 @st.cache_data(show_spinner=False)
 def stats_table(match_id: int, period: int | None = None) -> pd.DataFrame:
-    lineups = data.load_lineups(match_id) if period is None else None
-    return pl.all_player_stats(data.load_events(match_id), period=period, lineups=lineups)
+    lineups = client.load_lineups(match_id) if period is None else None
+    return pl.all_player_stats(client.load_events(match_id), period=period, lineups=lineups)
 
 
 @st.cache_data(show_spinner=False)
@@ -71,7 +70,7 @@ def profile(match_id: int, name: str) -> dict:
 
 @st.cache_data(show_spinner=False)
 def comparison(match_id: int, a: str, b: str, period: int | None) -> dict:
-    return pl.compare_players(data.load_events(match_id), a, b, period=period)
+    return pl.compare_players(match_id, a, b, period=period)
 
 
 # ---- LLM e agente (recursos)
@@ -339,7 +338,7 @@ def main() -> None:
     s = st.session_state
     try:
         with st.spinner("Carregando eventos do StatsBomb..."):
-            df = data.load_events(s.match_id)
+            df = client.load_events(s.match_id)
         info = match_info(s.match_id, s.competition_id, s.season_id)
     except ATError as e:
         st.error(f"Não foi possível carregar a partida {s.match_id}: {e}")

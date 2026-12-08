@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from app.api.routes import router
@@ -37,3 +38,10 @@ async def _domain_error(_: Request, exc: ATError) -> JSONResponse:
         status_code=HTTP_STATUS.get(type(exc), 500),
         content={"detail": str(exc), "suggestions": getattr(exc, "suggestions", [])},
     )
+
+
+@app.exception_handler(RequestValidationError)
+async def _validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
+    """Validação do Pydantic no mesmo formato `ErrorResponse` dos erros de domínio."""
+    problems = [f"{'.'.join(str(p) for p in e['loc'])}: {e['msg']}" for e in exc.errors()]
+    return JSONResponse(status_code=422, content={"detail": "; ".join(problems), "suggestions": []})

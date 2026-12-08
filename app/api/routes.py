@@ -25,6 +25,7 @@ router = APIRouter()
 
 ERRORS: dict[int | str, dict[str, Any]] = {
     404: {"model": ErrorResponse, "description": "Partida ou jogador não encontrado"},
+    422: {"model": ErrorResponse, "description": "Entrada inválida (validação ou valor fora do domínio)"},
     503: {"model": ErrorResponse, "description": "LLM ou StatsBomb indisponível / chave ausente"},
 }
 

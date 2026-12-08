@@ -9,8 +9,8 @@ import pandas as pd
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel, Field
 
-from app.core import data
 from app.core import events as ev
+from app.core import statsbomb_client as client
 from app.core.context import build_match_context
 from app.core.exceptions import ATError, PlayerNotFoundError
 from app.core.players import METRICS, compare_players, match_players, player_profile, rank_players, resolve_player
@@ -82,7 +82,7 @@ class _MatchTool(BaseTool):
 
 class ConsultarEventosInput(BaseModel):
     tipo: Categoria = Field(description="Categoria de evento a consultar")
-    jogador: str | None = Field(default=None, description="Filtra por jogador (nome ou parte do nome)")
+    jogador: str | None = Field(default=None, description="Filtra por jogador (nome, apelido ou sobrenome)")
     time: str | None = Field(default=None, description="Filtra por time (nome em inglês, ex.: France)")
     periodo: Periodo = None
 
@@ -91,12 +91,15 @@ class ConsultarEventosTool(_MatchTool):
     name: str = "consultar_eventos"
     description: str = (
         "Lista eventos da partida por categoria (gols, cartões, finalizações, passes, faltas, substituições ou todos), "
-        f"com filtros opcionais de jogador, time e período. Devolve o total e no máximo {MAX_ROWS} eventos."
+        f"com filtros opcionais de jogador, time e período. Devolve o total e no máximo {MAX_ROWS} eventos. "
+        "Sem período, considera só o tempo regular (período 5 = disputa de pênaltis). Gols contra contam para o "
+        "time beneficiado no filtro de time."
     )
     args_schema: type[BaseModel] = ConsultarEventosInput
 
     def _consultar(self, tipo: str, jogador: str | None = None, time: str | None = None, periodo: int | None = None):
-        df = data.load_events(self.match_id)
+        df = client.load_events(self.match_id)
+        jogador = self._resolve(jogador) if jogador else None
         found = ev.filter_events(df, types=tipo, team=time, player=jogador, period=periodo)
         return _json(
             {"total": len(found), "mostrando": min(len(found), MAX_ROWS), "eventos": event_rows(found, MAX_ROWS)}
@@ -119,7 +122,7 @@ class RankingJogadoresTool(_MatchTool):
     args_schema: type[BaseModel] = RankingInput
 
     def _consultar(self, metrica: str, periodo: int | None = None, time: str | None = None, top_n: int = 5) -> str:
-        ranking = rank_players(data.load_events(self.match_id), metrica, period=periodo, team=time, top_n=top_n)
+        ranking = rank_players(client.load_events(self.match_id), metrica, period=periodo, team=time, top_n=top_n)
         return _json({"metrica": metrica, "periodo": periodo, "ranking": ranking})
 
 
@@ -135,8 +138,7 @@ class CompararJogadoresTool(_MatchTool):
     args_schema: type[BaseModel] = CompararInput
 
     def _consultar(self, jogador_a: str, jogador_b: str, periodo: int | None = None) -> str:
-        a, b = self._resolve(jogador_a), self._resolve(jogador_b)
-        return _json(compare_players(data.load_events(self.match_id), a, b, period=periodo))
+        return _json(compare_players(self.match_id, jogador_a, jogador_b, period=periodo))
 
 
 class PerfilInput(BaseModel):

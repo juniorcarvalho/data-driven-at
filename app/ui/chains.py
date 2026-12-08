@@ -21,6 +21,7 @@ def build_llm(settings: Settings) -> ChatOpenAI:
     return ChatOpenAI(
         model=settings.model_name,
         temperature=settings.temperature,
+        max_tokens=settings.max_tokens,
         api_key=settings.require_api_key(),
         base_url=settings.base_url,
     )

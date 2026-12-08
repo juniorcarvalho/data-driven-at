@@ -18,6 +18,21 @@ Funcionalidades:
 
 O LLM é o `openai/gpt-oss-20b`, acessado pelo Groq via API compatível com OpenAI.
 
+## Arquitetura
+
+```mermaid
+flowchart LR
+    SB[StatsBomb<br/>dados abertos] --> CORE["app/core<br/>dados, eventos, jogadores, prompts"]
+    CORE --> API["app/api<br/>FastAPI + SDK openai"]
+    CORE --> UI["app/ui<br/>Streamlit + LangChain"]
+    API --> LLM[(Groq<br/>gpt-oss-20b)]
+    UI --> LLM
+    UI --> AG["Agente ReAct<br/>6 tools + memória"]
+```
+
+`app/core` guarda só a camada de dados, as estatísticas determinísticas e os textos de prompt. `app/api` e `app/ui` não
+importam um ao outro e cada um roda sozinho.
+
 ## Configuração e execução
 
 Requisitos: Python 3.12+ (desenvolvido com Python 3.14) e uma chave do Groq.
@@ -34,6 +49,7 @@ GROQ_API_KEY=sua-chave
 MODEL_NAME=openai/gpt-oss-20b
 GROQ_BASE_URL=https://api.groq.com/openai/v1
 LLM_TEMPERATURE=0.3
+LLM_MAX_TOKENS=4096
 ```
 
 Execute uma das versões, ou as duas:
@@ -55,10 +71,39 @@ make format  # formata o código com ruff
 Sem `GROQ_API_KEY`, o perfil de jogador, os filtros, os gráficos e a comparação continuam funcionando. Na API, os
 endpoints que usam o LLM respondem 503.
 
+## Endpoints da API
+
+| Método | Rota | Descrição | LLM |
+|---|---|---|---|
+| POST / GET | `/match_summary` | placar, eventos principais e resumo em texto | sim |
+| POST | `/player_profile` | perfil e estatísticas do jogador na partida | não |
+| POST | `/match_narrative` | narração em `formal`, `humoristico` ou `tecnico` | sim |
+| GET | `/matches/{id}/raw` | dados brutos (eventos e escalações); `?limit=` | não |
+| GET | `/matches/{id}/players` | jogadores da partida | não |
+| GET | `/competitions`, `/matches?competition_id=&season_id=` | seleção de partida | não |
+| GET | `/health` | verificação | não |
+
+Erros, todos no formato `{"detail": ..., "suggestions": [...]}`: 404 (partida ou jogador não encontrado, com `suggestions`), 422 (entrada inválida) e 503 (LLM, StatsBomb ou chave
+indisponível).
+
+## Tools do agente
+
+| Tool | Para que serve |
+|---|---|
+| `consultar_eventos` | filtra eventos por tipo (gols, cartões, finalizações, passes, faltas, substituições), jogador, time e período |
+| `ranking_jogadores` | top N por métrica ("quem deu mais passes?") |
+| `comparar_jogadores` | estatísticas lado a lado de dois jogadores |
+| `perfil_jogador` | perfil completo de um jogador |
+| `resumo_partida` | placar e eventos principais (sem LLM) |
+| `listar_jogadores` | nomes completos, para resolver nomes ambíguos |
+
+As tools devolvem `ERRO: ...` com sugestões quando o nome não é encontrado, e o agente tenta de novo.
+
 ## Exemplos de entrada e saída
 
 Os exemplos usam a partida **8658**, final da Copa do Mundo de 2018 (França 4 x 2 Croácia). Os textos do LLM foram
-gerados nesta aplicação e variam a cada execução.
+gerados nesta aplicação e variam a cada execução. Para regenerar todos os exemplos (com o LLM real), rode
+`make exemplos`, que grava `docs/exemplos.md`.
 
 ### Dados brutos da partida
 
@@ -176,3 +221,10 @@ Perguntas ao agente e as ferramentas que ele chamou:
 | Quem deu mais passes na partida? | `ranking_jogadores(metrica="passes")` | Marcelo Brozović (Croácia) deu mais passes na partida, com 99 passes. |
 | Qual jogador teve mais finalizações no primeiro tempo? | `ranking_jogadores(metrica="finalizacoes", periodo=1)` | Domagoj Vida (Croácia) e Ivan Perišić (Croácia) foram os que mais finalizaram no primeiro tempo, com 2 finalizações cada. |
 | Compare Griezmann e Modrić | `comparar_jogadores(jogador_a="Griezmann", jogador_b="Modrić")` | Tabela com as métricas dos dois. Griezmann teve mais finalizações e marcou um gol, mas Modrić dominou em passes, precisão e controle de jogo. |
+
+## Limitações
+
+- Os dados abertos do StatsBomb cobrem só algumas competições e partidas.
+- O LLM pode errar o estilo ou omitir eventos; o `gpt-oss-20b` gasta parte do limite de tokens com raciocínio (por isso `LLM_MAX_TOKENS` vale 4096 por padrão, dentro do limite de 8000 tokens por minuto do plano gratuito).
+- O plano gratuito do Groq tem rate limit; nesse caso a API responde 503.
+- A memória do agente fica em RAM (`InMemorySaver`) e some ao reiniciar o Streamlit.

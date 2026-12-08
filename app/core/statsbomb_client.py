@@ -1,8 +1,13 @@
-"""Acesso aos dados abertos do StatsBomb (via statsbombpy), com cache em memória."""
+"""Acesso aos dados abertos do StatsBomb (via statsbombpy), com cache em memória.
+
+O StatsBomb entrega alguns nomes com o apóstrofo duplicado (ex.: N''Golo Kanté). A correção é feita aqui, uma vez
+por partida, junto do cache, e não em cada saída.
+"""
 
 from __future__ import annotations
 
 import json
+import warnings
 from dataclasses import asdict, dataclass
 from functools import lru_cache
 from typing import Any
@@ -10,9 +15,16 @@ from typing import Any
 import pandas as pd
 import requests
 from statsbombpy import sb
+from statsbombpy.api_client import NoAuthWarning
 
 from app.core import events as ev
 from app.core.exceptions import ExternalServiceError, InvalidInputError, MatchNotFoundError
+
+# Sem credenciais o statsbombpy avisa a cada chamada; o projeto usa só os dados abertos.
+warnings.filterwarnings("ignore", category=NoAuthWarning)
+
+EVENT_NAME_COLUMNS = ("player", "pass_recipient", "substitution_replacement")
+LINEUP_NAME_COLUMNS = ("player_name", "player_nickname")
 
 
 def _validate_match_id(match_id: int) -> int:
@@ -38,21 +50,29 @@ def _records(df: pd.DataFrame) -> list[dict[str, Any]]:
     return json.loads(df.to_json(orient="records", force_ascii=False))
 
 
-@lru_cache(maxsize=8)
+def _clean_names(df: pd.DataFrame, columns: tuple[str, ...]) -> pd.DataFrame:
+    df = df.copy(deep=False)
+    for name in columns:
+        if name in df.columns:
+            df[name] = df[name].str.replace("''", "'", regex=False)
+    return df
+
+
+@lru_cache(maxsize=16)
 def _load_events_cached(match_id: int) -> pd.DataFrame:
     df = _call(sb.events, match_id=match_id, not_found=f"Partida {match_id} não encontrada no StatsBomb.")
     if df is None or df.empty:
         raise MatchNotFoundError(f"Partida {match_id} sem eventos no StatsBomb.")
     sort_cols = ["index"] if "index" in df.columns else ["period", "minute", "second"]
-    return df.sort_values(sort_cols, kind="stable").reset_index(drop=True)
+    return _clean_names(df.sort_values(sort_cols, kind="stable").reset_index(drop=True), EVENT_NAME_COLUMNS)
 
 
-@lru_cache(maxsize=8)
+@lru_cache(maxsize=16)
 def _load_lineups_cached(match_id: int) -> dict[str, pd.DataFrame]:
     lineups = _call(sb.lineups, match_id=match_id, not_found=f"Escalações da partida {match_id} não encontradas.")
     if not lineups:
         raise MatchNotFoundError(f"Partida {match_id} sem escalações no StatsBomb.")
-    return lineups
+    return {team: _clean_names(df, LINEUP_NAME_COLUMNS) for team, df in lineups.items()}
 
 
 def load_events(match_id: int) -> pd.DataFrame:
@@ -167,7 +187,10 @@ def get_match_info(match_id: int, competition_id: int | None = None, season_id: 
         row = matches[matches["match_id"] == match_id]
         if not row.empty:
             r = row.iloc[0]
-            home, away = str(r["home_team"]), str(r["away_team"])
+            meta_home, meta_away = str(r["home_team"]), str(r["away_team"])
+            # Só usa os nomes de sb.matches se baterem com os dos eventos; senão o placar sairia 0 x 0.
+            if {meta_home, meta_away} <= score.keys():
+                home, away = meta_home, meta_away
             meta = {
                 "match_date": _clean(r.get("match_date")),
                 "competition": _clean(r.get("competition")),

@@ -257,6 +257,16 @@ def _category_mask(df: pd.DataFrame, category: str) -> pd.Series:
     )
 
 
+def _credited_team(df: pd.DataFrame) -> pd.Series:
+    """Time de cada evento, mas com o gol contra (`Own Goal Against`) creditado ao adversário beneficiado."""
+    team = col(df, "team")
+    own_goal = _is_type(df, "Own Goal Against")
+    if not own_goal.any():
+        return team
+    home, away = teams(df)
+    return team.where(~own_goal, team.map({home: away, away: home}))
+
+
 def filter_events(
     df: pd.DataFrame,
     types: str | Iterable[str] | None = None,
@@ -264,6 +274,10 @@ def filter_events(
     player: str | None = None,
     period: int | None = None,
 ) -> pd.DataFrame:
+    """Filtra eventos. `player` é o nome exato (resolva antes com `resolve_player`); `team` aceita parte do nome.
+
+    Sem `period`, usa só o tempo regular (como o ranking); a disputa de pênaltis é `period=5`.
+    """
     mask = pd.Series(True, index=df.index)
     if types:
         if isinstance(types, str):
@@ -273,8 +287,7 @@ def filter_events(
             type_mask |= _category_mask(df, t)
         mask &= type_mask
     if team:
-        mask &= contains(col(df, "team"), team)
+        mask &= contains(_credited_team(df), team)
     if player:
-        mask &= contains(col(df, "player"), player)
-    df = df[mask.astype(bool)]
-    return df if period is None else scope_periods(df, period)
+        mask &= col(df, "player") == player
+    return scope_periods(df[mask.astype(bool)], period)
